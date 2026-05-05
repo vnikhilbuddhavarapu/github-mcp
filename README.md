@@ -1,160 +1,205 @@
-# Model Context Protocol (MCP) Server + Github OAuth
+# GitHub MCP Server with OAuth Proxy
 
-This is a [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction) server that supports remote MCP connections, with Github OAuth built-in.
+A [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction) server for GitHub, deployed on [Cloudflare Workers](https://developers.cloudflare.com/workers/). GitHub acts as the identity provider via OAuth — each user authenticates with their own GitHub account and all API calls are made with their personal token.
 
-You can deploy it to your own Cloudflare account, and after you create your own Github OAuth client app, you'll have a fully functional remote MCP server that you can build off. Users will be able to connect to your MCP server by signing in with their GitHub account.
+## Architecture
 
-You can use this as a reference example for how to integrate other OAuth providers with an MCP server deployed to Cloudflare, using the [`workers-oauth-provider` library](https://github.com/cloudflare/workers-oauth-provider).
+```
+MCP Client
+    |
+    |--MCP Protocol-->
+    |
+Cloudflare Worker
+    |-- OAuthProvider  (DCR, /register, /authorize, /token)
+    |-- Hono Routes    (/authorize, /callback)
+    |-- Durable Object  (per-user session, stores GitHub token)
+    |
+GitHub OAuth (Identity Provider)
+    |
+GitHub REST API (Octokit)
+```
 
-The MCP server (powered by [Cloudflare Workers](https://developers.cloudflare.com/workers/)):
+## Features
 
-- Acts as OAuth _Server_ to your MCP clients
-- Acts as OAuth _Client_ to your _real_ OAuth server (in this case, GitHub)
+### 30 Tools
 
-> [!WARNING]
-> This is a demo template designed to help you get started quickly. While we have implemented several security controls, **you must implement all preventive and defense-in-depth security measures before deploying to production**. Please review our comprehensive security guide: [Securing MCP Servers](https://github.com/cloudflare/agents/blob/main/docs/securing-mcp-servers.md)
+- **User**: `getAuthenticatedUser`
+- **Repo Management**: `createRepo`
+- **Repos**: `listUserRepos`, `getRepo`, `searchRepos`
+- **Branches**: `listBranches`, `getBranch`, `createBranch`, `deleteBranch`
+- **Commits**: `listCommits`, `getCommit`, `compareCommits`
+- **Files**: `getFileContents`, `createOrUpdateFile`
+- **Issues**: `listRepoIssues`, `getIssue`, `createIssue`, `updateIssue`, `addIssueComment`, `listIssueComments`, `closeIssue`
+- **Pull Requests**: `listRepoPRs`, `getPR`, `createPR`, `updatePR`, `mergePR`, `addPRComment`, `listPRComments`, `listPRFiles`
+- **Search**: `searchIssues`, `searchCode`
 
-## Getting Started
+### 7 Resources
 
-Clone the repo directly & install dependencies: `npm install`.
+Readable via URI templates:
+- `github://repo/{owner}/{repo}` — repo metadata
+- `github://repo/{owner}/{repo}/readme` — README contents
+- `github://repo/{owner}/{repo}/file/{path}` — file at default branch
+- `github://repo/{owner}/{repo}/file/{path}@{ref}` — file at specific ref
+- `github://repo/{owner}/{repo}/issues/{number}` — issue details
+- `github://repo/{owner}/{repo}/pulls/{number}` — PR details
+- `github://user/{login}` — user profile
 
-Alternatively, you can use the command line below to get the remote MCP Server created on your local machine:
+### 4 Prompts
+
+Pre-built templates that fetch data and return structured prompts:
+- `code-review-pr` — structured code review for a PR
+- `generate-release-notes` — release notes from commit comparison
+- `summarize-open-issues` — categorized summary of open issues
+- `pr-description` — professional PR description from diff
+
+## Setup & Deployment
+
+### Prerequisites
+
+- [Cloudflare account](https://dash.cloudflare.com/sign-up)
+- [Node.js](https://nodejs.org/) 18+
+- [Wrangler CLI](https://developers.cloudflare.com/workers/wrangler/install-and-update/)
+
+### 1. Clone & Install
 
 ```bash
-npm create cloudflare@latest -- my-mcp-server --template=cloudflare/ai/demos/remote-mcp-github-oauth
+git clone <repo-url> github-mcp-proxy
+cd github-mcp-proxy
+npm install
 ```
 
-### For Production
+### 2. Create a GitHub OAuth App
 
-Create a new [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app):
+1. Go to **GitHub Settings → Developer Settings → OAuth Apps → New OAuth App**
+2. **Application name**: `GitHub MCP Server` (or your choice)
+3. **Homepage URL**: `https://github-mcp-proxy.<your-subdomain>.workers.dev`
+4. **Authorization callback URL**: `https://github-mcp-proxy.<your-subdomain>.workers.dev/callback`
+5. Save the **Client ID** and generate a **Client Secret**
 
-- For the Homepage URL, specify `https://mcp-github-oauth.<your-subdomain>.workers.dev`
-- For the Authorization callback URL, specify `https://mcp-github-oauth.<your-subdomain>.workers.dev/callback`
-- Note your Client ID and generate a Client secret.
-- Set secrets via Wrangler
+### 3. Set Wrangler Secrets
 
 ```bash
-wrangler secret put GITHUB_CLIENT_ID
-wrangler secret put GITHUB_CLIENT_SECRET
-wrangler secret put COOKIE_ENCRYPTION_KEY # add any random string here e.g. openssl rand -hex 32
+npx wrangler secret put GITHUB_CLIENT_ID      # paste your GitHub Client ID
+npx wrangler secret put GITHUB_CLIENT_SECRET  # paste your GitHub Client Secret
+npx wrangler secret put COOKIE_ENCRYPTION_KEY # run: openssl rand -hex 32
 ```
 
-> [!IMPORTANT]
-> When you create the first secret, Wrangler will ask if you want to create a new Worker. Submit "Y" to create a new Worker and save the secret.
+> When prompted to create a new Worker, answer **Y**.
 
-#### Set up a KV namespace
+### 4. Create KV Namespace
 
-- Create the KV namespace:
-  `wrangler kv namespace create "OAUTH_KV"`
-- Update the Wrangler file with the KV ID
-
-#### Deploy & Test
-
-Deploy the MCP server to make it available on your workers.dev domain
-` wrangler deploy`
-
-Test the remote server using [Inspector](https://modelcontextprotocol.io/docs/tools/inspector):
-
+```bash
+npx wrangler kv:namespace create OAUTH_KV
 ```
+
+Paste the returned ID into `wrangler.jsonc`:
+
+```jsonc
+"kv_namespaces": [
+  {
+    "binding": "OAUTH_KV",
+    "id": "<your-kv-id-here>"
+  }
+]
+```
+
+Then regenerate types:
+
+```bash
+npx wrangler types
+```
+
+### 5. Deploy
+
+```bash
+npx wrangler deploy
+```
+
+Your server will be live at `https://github-mcp-proxy.<your-subdomain>.workers.dev`.
+
+### 6. Test with MCP Inspector
+
+```bash
 npx @modelcontextprotocol/inspector@latest
 ```
 
-Enter `https://mcp-github-oauth.<your-subdomain>.workers.dev/sse` and hit connect. Once you go through the authentication flow, you'll see the Tools working:
+Enter your Worker URL (`https://...workers.dev/mcp`) and connect. You'll be redirected to GitHub OAuth, then the Inspector will list all 30 tools, 7 resources, and 4 prompts.
 
-<img width="640" alt="image" src="https://github.com/user-attachments/assets/7973f392-0a9d-4712-b679-6dd23f824287" />
+## Local Development
 
-You now have a remote MCP server deployed!
+Create a separate GitHub OAuth App for local dev:
+- **Homepage URL**: `http://localhost:8788`
+- **Authorization callback URL**: `http://localhost:8788/callback`
 
-### Access Control
-
-This MCP server uses GitHub OAuth for authentication. All authenticated GitHub users can access basic tools like "add" and "userInfoOctokit".
-
-The "generateImage" tool is restricted to specific GitHub users listed in the `ALLOWED_USERNAMES` configuration:
-
-```typescript
-// Add GitHub usernames for image generation access
-const ALLOWED_USERNAMES = new Set(["yourusername", "teammate1"]);
-```
-
-### Access the remote MCP server from Claude Desktop
-
-Open Claude Desktop and navigate to Settings -> Developer -> Edit Config. This opens the configuration file that controls which MCP servers Claude can access.
-
-Replace the content with the following configuration. Once you restart Claude Desktop, a browser window will open showing your OAuth login page. Complete the authentication flow to grant Claude access to your MCP server. After you grant access, the tools will become available for you to use.
+Create `.dev.vars`:
 
 ```
-{
-  "mcpServers": {
-    "math": {
-      "command": "npx",
-      "args": [
-        "mcp-remote",
-        "https://mcp-github-oauth.<your-subdomain>.workers.dev/sse"
-      ]
-    }
-  }
-}
+GITHUB_CLIENT_ID=your_dev_client_id
+GITHUB_CLIENT_SECRET=your_dev_client_secret
+COOKIE_ENCRYPTION_KEY=any_random_string_for_local_dev
 ```
 
-Once the Tools (under 🔨) show up in the interface, you can ask Claude to use them. For example: "Could you use the math tool to add 23 and 19?". Claude should invoke the tool and show the result generated by the MCP server.
+Run locally:
 
-### For Local Development
-
-If you'd like to iterate and test your MCP server, you can do so in local development. This will require you to create another OAuth App on GitHub:
-
-- For the Homepage URL, specify `http://localhost:8788`
-- For the Authorization callback URL, specify `http://localhost:8788/callback`
-- Note your Client ID and generate a Client secret.
-- Create a `.dev.vars` file in your project root with:
-
-```
-GITHUB_CLIENT_ID=your_development_github_client_id
-GITHUB_CLIENT_SECRET=your_development_github_client_secret
+```bash
+npx wrangler dev
 ```
 
-#### Develop & Test
+Test at `http://localhost:8788/mcp` in the Inspector.
 
-Run the server locally to make it available at `http://localhost:8788`
-`wrangler dev`
+## File Structure
 
-To test the local server, enter `http://localhost:8788/sse` into Inspector and hit connect. Once you follow the prompts, you'll be able to "List Tools".
+```
+src/
+├── index.ts              # MyMCP agent + OAuthProvider wiring
+├── types.ts              # UserProps interface
+├── constants.ts          # GitHub scopes, URLs, metadata
+├── logger.ts             # Structured logging utility
+├── env.d.ts              # Wrangler secret type augmentation
+├── github/
+│   ├── handler.ts        # Hono OAuth routes (/authorize, /callback)
+│   ├── auth.ts           # GitHub URL builder + token exchange
+│   ├── client.ts         # Octokit factory with per-user token
+│   └── index.ts          # Barrel exports
+├── oauth/
+│   ├── errors.ts         # OAuthError classes
+│   ├── state.ts          # OAuth state management (KV)
+│   ├── csrf.ts           # CSRF token generation/validation
+│   ├── cookies.ts        # Approved client cookie handling
+│   ├── dialog.ts         # HTML approval dialog renderer
+│   ├── sanitize.ts       # HTML/URL sanitization
+│   └── index.ts          # Barrel exports
+├── tools/
+│   ├── index.ts          # registerAllTools dispatcher
+│   ├── repos.ts          # Repo tools (list, get, search)
+│   ├── issues.ts         # Issue tools (create, update, close, comment)
+│   ├── pulls.ts          # PR tools (create, merge, update, comment)
+│   ├── user.ts           # Authenticated user tool
+│   ├── files.ts          # File read/write tools
+│   ├── branches.ts       # Branch tools
+│   ├── commits.ts        # Commit tools
+│   ├── search.ts         # GitHub search tools
+│   └── repo-mgmt.ts      # Repo creation tool
+├── resources/
+│   ├── index.ts          # registerAllResources dispatcher
+│   ├── repo.ts           # Repo + README resources
+│   ├── file.ts           # File content resources
+│   ├── issue.ts          # Issue resource
+│   ├── pull.ts           # PR resource
+│   └── user.ts           # User profile resource
+└── prompts/
+    ├── index.ts          # registerAllPrompts dispatcher
+    ├── code-review.ts    # PR code review prompt
+    ├── release-notes.ts  # Release notes prompt
+    ├── summarize.ts      # Open issues summary prompt
+    └── pr-desc.ts        # PR description prompt
+```
 
-#### Using Claude and other MCP Clients
+## Security
 
-When using Claude to connect to your remote MCP server, you may see some error messages. This is because Claude Desktop doesn't yet support remote MCP servers, so it sometimes gets confused. To verify whether the MCP server is connected, hover over the 🔨 icon in the bottom right corner of Claude's interface. You should see your tools available there.
-
-#### Using Cursor and other MCP Clients
-
-To connect Cursor with your MCP server, choose `Type`: "Command" and in the `Command` field, combine the command and args fields into one (e.g. `npx mcp-remote https://<your-worker-name>.<your-subdomain>.workers.dev/sse`).
-
-Note that while Cursor supports HTTP+SSE servers, it doesn't support authentication, so you still need to use `mcp-remote` (and to use a STDIO server, not an HTTP one).
-
-You can connect your MCP server to other MCP clients like Windsurf by opening the client's configuration file, adding the same JSON that was used for the Claude setup, and restarting the MCP client.
-
-## How does it work?
-
-#### OAuth Provider
-
-The OAuth Provider library serves as a complete OAuth 2.1 server implementation for Cloudflare Workers. It handles the complexities of the OAuth flow, including token issuance, validation, and management. In this project, it plays the dual role of:
-
-- Authenticating MCP clients that connect to your server
-- Managing the connection to GitHub's OAuth services
-- Securely storing tokens and authentication state in KV storage
-
-#### Durable MCP
-
-Durable MCP extends the base MCP functionality with Cloudflare's Durable Objects, providing:
-
-- Persistent state management for your MCP server
-- Secure storage of authentication context between requests
-- Access to authenticated user information via `this.props`
-- Support for conditional tool availability based on user identity
-
-#### MCP Remote
-
-The MCP Remote library enables your server to expose tools that can be invoked by MCP clients like the Inspector. It:
-
-- Defines the protocol for communication between clients and your server
-- Provides a structured way to define tools
-- Handles serialization and deserialization of requests and responses
-- Maintains the Server-Sent Events (SSE) connection between clients and your server
+- GitHub OAuth secrets stored as Wrangler secrets (encrypted at rest)
+- Cookie encryption via `COOKIE_ENCRYPTION_KEY` (Wrangler secret)
+- Single-use, time-limited OAuth state tokens
+- CSRF protection on approval dialogs
+- Per-user token isolation in Durable Objects
+- Review [Securing MCP Servers](https://github.com/cloudflare/agents/blob/main/docs/securing-mcp-servers.md) before production use
